@@ -1,0 +1,544 @@
+/**
+ * IDEA HUNTING 2026 - Email Campaign Dashboard
+ * Gửi thư bằng MailApp với chữ ký HTML trong nội dung thư.
+ */
+
+const CONFIG = Object.freeze({
+  RESOURCE_URL: 'https://drive.google.com/drive/folders/1FSqGkj63J8Stc-Jq84G55UXhm0chRzpz',
+  SPREADSHEET_ID: '1FAXvxuOblnSv4o33SGLamyhYhYKM7JR8s0sI8rzsMxw',
+  CONTACT_SHEET: 'Tong_hop_Email',
+  LOG_SHEET: 'Email_Log',
+  SETTINGS_SHEET: 'Cau_hinh_Email',
+  BATCH_SIZE: 3,
+  LOG_LIMIT: 10
+});
+
+const STATUS_SENT = 'ĐÃ GỬI THÀNH CÔNG';
+const STATUS_FAILED = 'GỬI THẤT BẠI';
+
+// -------------------- KHỞI TẠO --------------------
+
+function doGet() {
+  setupSheets_();
+  return HtmlService.createHtmlOutputFromFile('Index')
+    .setTitle('IDEA HUNTING 2026 | Email Dashboard')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+function getSpreadsheet_() {
+  return SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+}
+
+function setupSheets_() {
+  const ss = getSpreadsheet_();
+
+  let log = ss.getSheetByName(CONFIG.LOG_SHEET);
+  if (!log) {
+    log = ss.insertSheet(CONFIG.LOG_SHEET);
+    log.getRange(1, 1, 1, 5).setValues([[
+      'Thời gian', 'Email', 'Tên đơn vị', 'Trạng thái', 'Ghi chú'
+    ]]);
+  }
+
+  let settings = ss.getSheetByName(CONFIG.SETTINGS_SHEET);
+  if (!settings) {
+    settings = ss.insertSheet(CONFIG.SETTINGS_SHEET);
+    settings.getRange('A1:B3').setValues([
+      ['Cấu hình', 'Giá trị'],
+      ['Tiêu đề email', 'Thư mời hợp tác IDEA HUNTING 2026'],
+      ['Nội dung email', '']
+    ]);
+  }
+
+  if (!ss.getSheetByName(CONFIG.CONTACT_SHEET)) {
+    throw new Error('Không tìm thấy sheet "' + CONFIG.CONTACT_SHEET + '" trong bảng tính.');
+  }
+  return true;
+}
+
+// -------------------- TIỆN ÍCH --------------------
+
+function normalize_(value) {
+  return String(value == null ? '' : value)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+function escapeHtml_(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function isValidEmail_(email) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim());
+}
+
+function findContactLayout_(sheet) {
+  const values = sheet.getDataRange().getDisplayValues();
+  let headerRow = -1;
+  let headers = [];
+
+  for (let i = 0; i < Math.min(values.length, 10); i++) {
+    const row = values[i].map(normalize_);
+    if (row.some(v => v === 'email' || v === 'e-mail')) {
+      headerRow = i;
+      headers = row;
+      break;
+    }
+  }
+
+  if (headerRow < 0) {
+    throw new Error('Không tìm thấy hàng tiêu đề có cột Email trong 10 hàng đầu.');
+  }
+
+  const emailCol = headers.findIndex(v => v === 'email' || v === 'e-mail');
+  const nameCol = headers.findIndex(v => [
+    'ten clb / ban / khoa',
+    'ten clb/ban/khoa',
+    'ten clb',
+    'ten don vi'
+  ].includes(v));
+
+  if (emailCol < 0) throw new Error('Không tìm thấy cột Email.');
+  if (nameCol < 0) throw new Error('Không tìm thấy cột Tên CLB / Ban / Khoa hoặc Tên đơn vị.');
+
+  let statusCol = headers.findIndex(v => v.includes('trang thai gui'));
+  if (statusCol < 0) {
+    statusCol = headers.length;
+    sheet.getRange(headerRow + 1, statusCol + 1).setValue('Trạng thái gửi');
+    // Cập nhật mảng dữ liệu để các hàm gọi sau có cột trạng thái đúng.
+    headers.push('trang thai gui');
+    values[headerRow].push('Trạng thái gửi');
+    for (let r = headerRow + 1; r < values.length; r++) values[r].push('');
+  }
+
+  return { values, headerRow, emailCol, nameCol, statusCol };
+}
+
+function appendLog_(sheet, email, name, status, note) {
+  sheet.appendRow([new Date(), email || '', name || '', status, note || '']);
+}
+
+function getEmailSettings_() {
+  setupSheets_();
+  const sheet = getSpreadsheet_().getSheetByName(CONFIG.SETTINGS_SHEET);
+  return {
+    subject: sheet.getRange('B2').getDisplayValue(),
+    body: sheet.getRange('B3').getDisplayValue(),
+    resourceItems: sheet.getRange('B4').getDisplayValue()
+  };
+}
+
+// -------------------- TẠO NỘI DUNG EMAIL --------------------
+
+function plainTextToHtml_(text) {
+  return String(text || '').replace(/\r/g, '').split('\n').map(line =>
+    line.trim() ? '<p>' + escapeHtml_(line) + '</p>' : '<p>&nbsp;</p>'
+  ).join('');
+}
+
+function decorateTextNodes_(html, terms, color) {
+  const sorted = terms.filter(Boolean).sort((a, b) => b.length - a.length);
+  if (!sorted.length) return html;
+  const pattern = new RegExp(sorted.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gi');
+  return html.split(/(<[^>]*>)/g).map(part => {
+    if (part.startsWith('<') && part.endsWith('>')) return part;
+    return part.replace(pattern, match =>
+      '<strong style="color:' + color + ';font-weight:700;">' + match + '</strong>'
+    );
+  }).join('');
+}
+
+// Chỉ định dạng các đoạn nhận diện được. Giữ nguyên nội dung HTML tùy chỉnh khác.
+function formatCampaignBlocks_(html, resourceItems) {
+  const times = new Set();
+  const resources = new Set();
+  const lines = html.split(/(<\/?(?:p|div|td|li|br|table|tr|h[1-6])\b[^>]*>|\r?\n)/gi);
+  const body = lines.map((inner, i) => {
+    if (i % 2 || /<img\b/i.test(inner)) return inner;
+    const text = inner.replace(/<[^>]*>/g, '').replace(/&nbsp;|&#160;/gi, ' ')
+      .replace(/[\u200B\uFEFF]/g, '').trim().normalize('NFC');
+    const dates = text.replace(/\s+/g, ' ').match(/^(Thời gian triển khai truyền thông dự kiến)(?:\s*:\s*(?:từ\s+)?|\s+từ\s+)(\d{1,2}\/\d{1,2}\/\d{4}) đến ngày (\d{1,2}\/\d{1,2}\/\d{4})\.?$/i);
+    if (dates && !/<a\b/i.test(inner)) {
+      times.add('<div style="color:#00639e;font-size:13px;font-weight:bold;letter-spacing:0.7px;text-transform:uppercase;">' + dates[1] + '</div>' +
+        '<div style="margin-top:8px;color:#17243b;font-size:22px;font-weight:bold;line-height:1.4;">' + dates[2] + ' – ' + dates[3] + '</div>');
+      return '';
+    }
+    const resource = text.match(/^Bộ\s+ấn\s+phẩm\s+và\s+thông\s+tin\s+chương\s+trình\s*:\s*(.*)$/i);
+    if (!resource && text !== '{{TAI_LIEU}}') return inner;
+    const href = inner.match(/<a\b[^>]*\bhref\s*=\s*["'](https:\/\/drive\.google\.com\/[^"']+)["']/i);
+    if (/<a\b/i.test(inner) && !href) return inner;
+    const value = resource ? resource[1] : '';
+    if (value && !/^https:\/\/drive\.google\.com\/[^\s<>"]+$/i.test(value) &&
+        !(href && /^(tại đây|xem tài liệu|xem tại đây)$/i.test(value))) return inner;
+    const link = href ? href[1] : value;
+    const url = !link || link === 'https://drive.google.com/preview-only'
+      ? CONFIG.RESOURCE_URL : link.replace(/&amp;/g, '&');
+    resources.add(url);
+    return '';
+  }).join('').replace(/<p\b[^>]*>(?:\s|&nbsp;)*<\/p>/gi, '');
+
+  const items = String(resourceItems || '').split(/\r?\n/)
+    .map(line => line.trim().replace(/^(?:[•–-]\s*|\d+[.)]\s+)/, '').trim())
+    .filter(Boolean);
+  if (items.length && !resources.size) resources.add(CONFIG.RESOURCE_URL);
+  if (!times.size && !resources.size) return body;
+  const list = items.length
+    ? '<ul style="margin:10px 0 18px;padding-left:21px;color:#354155;font-size:16px;line-height:1.6;">' +
+      items.map(item => '<li style="margin:4px 0;">' + escapeHtml_(item) + '</li>').join('') +
+      '</ul>'
+    : '';
+  const links = Array.from(resources, url =>
+    '<div style="margin-top:12px;">' +
+    '<a href="' + escapeHtml_(url) + '" style="display:inline-block;background-color:#00639e;color:#fff;text-decoration:none;border-radius:32px;padding:12px 24px;font-size:16px;font-weight:bold;line-height:22px;">Xem tài liệu</a></div>'
+  ).join('');
+  const materials = links
+    ? '<div style="font-size:18px;font-weight:bold;color:#17243b;' +
+      (times.size ? 'margin-top:18px;padding-top:18px;border-top:1px solid #cce3ef;' : '') +
+      '">Bộ ấn phẩm và thông tin chương trình</div>' + list + links
+    : '';
+  const card = '<div style="text-align:left;margin:24px 0;padding:22px 5%;background-color:#f3f9fc;border:1px solid #cce3ef;border-left:4px solid #FFA100;border-radius:16px;">' +
+    Array.from(times).join('') + materials + '</div>';
+
+  // Chèn trước đoạn kết, kể cả khi câu mở đầu có định dạng HTML.
+  const parts = body.split(/(<(?:p|div|br)\b[^>]*>|\r?\n)/gi);
+  const closing = parts.findIndex((part, i) => {
+    if (i % 2) return false;
+    const text = part.replace(/<[^>]*>/g, '').replace(/&nbsp;|&#160;/gi, ' ')
+      .trim().replace(/\s+/g, ' ').normalize('NFC');
+    return /^(Rất mong nhận được sự quan tâm và phản hồi|Cảm ơn Quý Đơn vị đã dành thời gian xem thư)/i.test(text);
+  });
+  if (closing < 0) return body + card;
+  const beforeBlock = closing > 0 && /^<(p|div)\b/i.test(parts[closing - 1]);
+  parts.splice(beforeBlock ? closing - 1 : closing, 0, card);
+  return parts.join('');
+}
+
+// Chuẩn hóa màu chữ từ Dashboard trước khi tạo nút và chữ ký.
+function normalizeEmailColors_(html) {
+  const blue = '#00639e';
+  return html.replace(/<[a-z][^>]*>/gi, tag => tag
+    .replace(/(\sstyle\s*=\s*)(["'])(.*?)\2/gi, (_, key, quote, css) =>
+      key + quote + css.replace(/(^|;)\s*color\s*:\s*([^;!]+)/gi, (original, sep, value) => {
+        if (/^(?:black|white|inherit|transparent|#000(?:000)?|#fff(?:fff)?|rgb\(\s*0\s*,\s*0\s*,\s*0\s*\))$/i.test(value.trim())) return original;
+        return sep + 'color:' + blue;
+      }) + quote)
+    .replace(/(\scolor\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '$1"' + blue + '"'));
+}
+
+function buildEmailHtml_(template, recipientName, subject, resourceItems) {
+  let content = String(template || '');
+  const containsHtml = /<\/?(p|div|br|strong|b|span|a|ul|ol|li|table|h[1-6])\b/i.test(content);
+  content = containsHtml ? normalizeEmailColors_(content) : plainTextToHtml_(content);
+  content = content.replace(/\{\{\s*TEN_DON_VI\s*\}\}/gi,
+    () => escapeHtml_(recipientName || 'Quý đơn vị'));
+
+  content = decorateTextNodes_(content, [
+    'IDEA HUNTING 2026 – Cuộc thi tìm kiếm ý tưởng khởi nghiệp',
+    'với chủ đề',
+    '“KHỞI VIỆT – Khởi nghiệp từ tâm – Nâng tầm giá trị Việt”',
+    'KHỞI VIỆT – Khởi nghiệp từ tâm – Nâng tầm giá trị Việt',
+    'hỗ trợ truyền thông cho chương trình',
+    '25/12/2026 đến ngày 08/01/2027',
+    recipientName || 'Quý đơn vị',
+    'CLB Kinh doanh và Khởi nghiệp Dynamic HANU',
+    'Dynamic HANU',
+    'Bộ ấn phẩm và thông tin chương trình:',
+    'Đinh Tạ Huyền Trang',
+    'Phó Chủ tịch ban Doanh nghiệp và Đối tác'
+  ], '#00639e');
+  content = formatCampaignBlocks_(content, resourceItems);
+  // Chuẩn hóa và in đậm lời xưng hô, giữ nguyên thuộc tính HTML.
+  content = content.split(/(<[^>]*>)/g).map(part => part.startsWith('<') ? part :
+    part.replace(/(?<![\p{L}\p{N}])quý(?:\s|&nbsp;|&#160;)+đơn(?:\s|&nbsp;|&#160;)+vị(?![\p{L}\p{N}])/giu,
+      '<strong style="font-weight:700;">Quý đơn vị</strong>')
+  ).join('');
+  const title = String(subject || '').replace(/^\s*\[\s*IDEA HUNTING 2026\s*\]\s*/i, '').trim();
+
+  // Logo cần quyền xem công khai để người nhận tải được ảnh từ Drive.
+  const logoFileId = '1kfECQLn17spqObL9V_MBdEogj-0whBUI';
+  const signature = `
+    <table class="hanu-signature" role="presentation" cellpadding="0" cellspacing="0" border="0"
+      width="100%" style="width:100%;max-width:620px;table-layout:fixed;border-collapse:collapse;margin-top:12px;font-family:'Google Sans',Arial,Helvetica,sans-serif;">
+      <tr>
+        <td width="26%" align="center" valign="top" style="font-family:'Google Sans',Arial,Helvetica,sans-serif;padding:0 4px 6px;font-size:21px;line-height:28px;color:#00639e;font-weight:bold;">DYNAMIC</td>
+        <td width="4" style="width:4px;padding:0;"></td>
+        <td valign="top" style="font-family:'Google Sans',Arial,Helvetica,sans-serif;padding:0 0 6px 2px;font-size:20px;line-height:28px;color:#222;">
+          Gmail: <a href="mailto:dynamichanu@gmail.com" style="font-family:'Google Sans',Arial,Helvetica,sans-serif;font-size:18px;color:#00639e;text-decoration:underline;overflow-wrap:anywhere;word-break:break-word;">dynamichanu@gmail.com</a>
+        </td>
+      </tr>
+      <tr>
+        <td width="26%" align="center" valign="top" style="font-family:'Google Sans',Arial,Helvetica,sans-serif;padding:0 4px 28px;font-size:21px;line-height:28px;color:#00639e;font-weight:bold;">HANU</td>
+        <td width="4" style="width:4px;padding:0;"></td>
+        <td valign="top" style="font-family:'Google Sans',Arial,Helvetica,sans-serif;padding:0 0 28px 2px;font-size:20px;line-height:28px;color:#222;">
+          Page: <a href="https://www.facebook.com/dynamichanu/" style="font-family:'Google Sans',Arial,Helvetica,sans-serif;font-size:18px;color:#00639e;text-decoration:underline;overflow-wrap:anywhere;word-break:break-word;">https://www.facebook.com/dynamichanu/</a>
+        </td>
+      </tr>
+      <tr>
+        <td width="26%" valign="middle" align="center" style="font-family:'Google Sans',Arial,Helvetica,sans-serif;padding:0 4px;">
+          <img src="https://lh3.googleusercontent.com/d/${logoFileId}" width="110" alt="Dynamic HANU"
+            style="display:block;width:110px;max-width:100%;height:auto;border:0;">
+        </td>
+        <td width="4" valign="middle" aria-hidden="true" style="width:4px;padding:0;font-size:0;line-height:0;">
+          <div style="height:110px;background-color:#00639e;border-radius:2px;"></div>
+        </td>
+        <td valign="middle" style="font-family:'Google Sans',Arial,Helvetica,sans-serif;vertical-align:middle;padding:6px 0 6px 14px;">
+          <div style="font-size:20px;line-height:24px;font-weight:bold;color:#000;">Faculty of Management and Tourism</div>
+          <div style="font-size:16px;line-height:22px;color:#444;">Hanoi University, km9 Nguyen Trai st, Hanoi</div>
+          <div style="font-size:20px;line-height:24px;font-weight:bold;color:#00639e;padding-top:20px;">Spark ideas, Start here</div>
+        </td>
+      </tr>
+    </table>`;
+
+  return `<div style="width:100%;background:#f4f7fb;">
+    <style>
+      @import url('https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;700&display=swap');
+    </style>
+    <style>
+      .hanu-main,.hanu-signature{font-optical-sizing:auto;font-style:normal;font-variation-settings:'GRAD' 0;}
+      .hanu-body p{margin:0 0 16px;padding:0;text-align:justify!important;}
+      .hanu-body a{color:#00639e;}
+      @media screen and (max-width:520px){
+        .hanu-outer{padding:10px 4px!important;}
+        .hanu-main{padding:12px 16px 26px!important;}
+        .hanu-title{font-size:23px!important;}
+        .hanu-signature td:first-child{width:32%!important;font-size:14px!important;}
+        .hanu-signature a{font-size:15px!important;word-break:break-all!important;}
+      }
+    </style>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" bgcolor="#f4f7fb">
+      <tr><td class="hanu-outer" align="center" style="padding:32px 12px;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" bgcolor="#ffffff"
+          style="width:100%;max-width:708px;margin:0 auto;border:1px solid #e2e7ef;border-radius:20px;overflow:hidden;border-collapse:separate;border-spacing:0;table-layout:fixed;">
+          <tr><td style="padding:0;font-size:0;line-height:0;"><div style="height:20px;overflow:hidden;border-radius:19px 19px 0 0;"><div style="height:6px;line-height:6px;font-size:1px;background-color:#00639e;background-image:linear-gradient(90deg,#00639e,#00639e 58%,#FFA100 100%);">&nbsp;</div></div></td></tr>
+          <tr><td class="hanu-main" align="left" style="padding:26px 6% 40px;font-family:'Google Sans',Arial,Helvetica,sans-serif;overflow-wrap:anywhere;word-wrap:break-word;">
+            <div style="text-align:center;margin:0 0 34px;">
+              <div style="font-size:12px;line-height:18px;font-weight:bold;letter-spacing:2.5px;color:#00639e;">DYNAMIC HANU</div>
+              <div style="font-size:32px;line-height:1.2;font-weight:bold;letter-spacing:-1px;color:#142440;margin:8px 0;">IDEA <span style="color:#00639e;">HUNTING</span> 2026</div>
+            </div>
+            ${title ? '<h1 class="hanu-title" style="margin:0 0 22px;font-size:27px;line-height:1.3;color:#172134;">' + escapeHtml_(title) + '</h1>' : ''}
+            <div class="hanu-body" style="text-align:justify;font-size:16px;line-height:1.65;color:#354155;">${content}</div>
+            <div style="margin-top:30px;padding-top:12px;border-top:1px solid #e0e6f0;">${signature}</div>
+          </td></tr>
+        </table>
+      </td></tr>
+    </table>
+  </div>`;
+}
+
+function buildPlainText_(html) {
+  return String(html || '')
+    .replace(/<a href="(https:\/\/drive\.google\.com\/[^"]+)"[^>]*>Xem tài liệu<\/a>/gi, '\nXem tài liệu: $1\n')
+    .replace(/<\/h1>/gi, '\n\n')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>/gi, '\n\n')
+    .replace(/<li\b[^>]*>/gi, '• ')
+    .replace(/<\/li>/gi, '\n')
+    .replace(/<\/div>/gi, '\n')
+    .replace(/<\/tr>/gi, '\n')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+}
+
+// -------------------- API CHO GIAO DIỆN --------------------
+
+function getEmailSettings() {
+  return getEmailSettings_();
+}
+
+function saveEmailSettings(subject, body, resourceItems) {
+  setupSheets_();
+  const cleanSubject = String(subject || '').trim();
+  const cleanBody = String(body || '').trim();
+  if (!cleanSubject || !cleanBody) {
+    throw new Error('Vui lòng nhập đầy đủ tiêu đề và nội dung email.');
+  }
+  const sheet = getSpreadsheet_().getSheetByName(CONFIG.SETTINGS_SHEET);
+  if (resourceItems === undefined) {
+    sheet.getRange('B2:B3').setValues([[cleanSubject], [cleanBody]]);
+  } else {
+    const items = String(resourceItems || '').trim();
+    sheet.getRange('A4').setValue('Nội dung bộ ấn phẩm');
+    sheet.getRange('B2:B4').setValues([[cleanSubject], [cleanBody], [items.startsWith('=') ? "'" + items : items]]);
+  }
+  return { success: true, message: 'Đã lưu nội dung email.' };
+}
+
+function previewEmail(name, draft) {
+  const settings = draft || getEmailSettings_();
+  const html = buildEmailHtml_(settings.body, name || 'Tên đơn vị mẫu', settings.subject, settings.resourceItems);
+  return {
+    subject: settings.subject,
+    html,
+    text: buildPlainText_(html)
+  };
+}
+
+function sendTestEmail(address) {
+  const email = String(address || '').trim();
+  if (!isValidEmail_(email)) throw new Error('Địa chỉ email thử không hợp lệ.');
+
+  const settings = getEmailSettings_();
+  if (!settings.subject || !settings.body) {
+    throw new Error('Vui lòng nhập và lưu tiêu đề cùng nội dung email trước.');
+  }
+
+  const htmlBody = buildEmailHtml_(settings.body, 'Đơn vị kiểm tra', settings.subject, settings.resourceItems);
+  MailApp.sendEmail({
+    to: email,
+    subject: settings.subject,
+    body: buildPlainText_(htmlBody),
+    htmlBody: htmlBody,
+    name: 'IDEA HUNTING 2026 - Dynamic HANU'
+  });
+
+  return { success: true, message: 'Đã gửi email thử thành công tới ' + email };
+}
+
+function getDashboardData() {
+  setupSheets_();
+  const ss = getSpreadsheet_();
+  const sheet = ss.getSheetByName(CONFIG.CONTACT_SHEET);
+  const layout = findContactLayout_(sheet);
+  const contacts = [];
+
+  for (let i = layout.headerRow + 1; i < layout.values.length; i++) {
+    const row = layout.values[i];
+    const email = String(row[layout.emailCol] || '').trim();
+    if (!email) continue;
+    const rowNumber = i + 1;
+    const status = sheet.getRange(rowNumber, layout.statusCol + 1).getDisplayValue().trim();
+    contacts.push({
+      row: rowNumber,
+      name: String(row[layout.nameCol] || ''),
+      email,
+      status
+    });
+  }
+
+  const sent = contacts.filter(c => c.status === STATUS_SENT).length;
+  const failed = contacts.filter(c => c.status === STATUS_FAILED).length;
+  const logSheet = ss.getSheetByName(CONFIG.LOG_SHEET);
+  const lastRow = logSheet.getLastRow();
+  const logs = lastRow > 1
+    ? logSheet.getRange(Math.max(2, lastRow - CONFIG.LOG_LIMIT + 1), 1,
+        Math.min(CONFIG.LOG_LIMIT, lastRow - 1), 5).getDisplayValues().reverse()
+    : [];
+
+  return {
+    total: contacts.length,
+    sent,
+    pending: contacts.length - sent - failed,
+    failed,
+    contacts,
+    logs
+  };
+}
+
+function sendBatch() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) {
+    throw new Error('Một lượt gửi khác đang được xử lý. Vui lòng thử lại sau.');
+  }
+
+  try {
+    setupSheets_();
+    const ss = getSpreadsheet_();
+    const sheet = ss.getSheetByName(CONFIG.CONTACT_SHEET);
+    const log = ss.getSheetByName(CONFIG.LOG_SHEET);
+    const layout = findContactLayout_(sheet);
+    const settings = getEmailSettings_();
+
+    if (!settings.subject || !settings.body) {
+      throw new Error('Vui lòng lưu tiêu đề và nội dung email trước.');
+    }
+
+    let sent = 0;
+    let processed = 0;
+    let quota = MailApp.getRemainingDailyQuota();
+
+    for (let i = layout.headerRow + 1;
+         i < layout.values.length && processed < CONFIG.BATCH_SIZE; i++) {
+      const rowNumber = i + 1;
+      const email = String(layout.values[i][layout.emailCol] || '').trim();
+      const name = String(layout.values[i][layout.nameCol] || '').trim();
+      if (!email) continue;
+
+      const status = sheet.getRange(rowNumber, layout.statusCol + 1)
+        .getDisplayValue().trim();
+      if (status === STATUS_SENT) continue;
+
+      if (quota <= 0) {
+        return {
+          sent,
+          processed,
+          message: 'Đã hết hạn mức gửi email trong ngày. Lượt này gửi thành công ' +
+            sent + ' email; đã xử lý ' + processed + ' liên hệ.'
+        };
+      }
+
+      if (!isValidEmail_(email)) {
+        sheet.getRange(rowNumber, layout.statusCol + 1).setValue(STATUS_FAILED);
+        appendLog_(log, email, name, STATUS_FAILED, 'Email không hợp lệ');
+        processed++;
+        continue;
+      }
+
+      try {
+        const recipientName = name || 'Quý đơn vị';
+        const htmlBody = buildEmailHtml_(settings.body, recipientName, settings.subject, settings.resourceItems);
+        MailApp.sendEmail({
+          to: email,
+          subject: settings.subject,
+          body: buildPlainText_(htmlBody),
+          htmlBody,
+          name: 'IDEA HUNTING 2026 - Dynamic HANU'
+        });
+
+        sheet.getRange(rowNumber, layout.statusCol + 1).setValue(STATUS_SENT);
+        appendLog_(log, email, recipientName, STATUS_SENT, '');
+        sent++;
+        quota--;
+      } catch (err) {
+        const message = String(err && err.message ? err.message : err);
+        sheet.getRange(rowNumber, layout.statusCol + 1).setValue(STATUS_FAILED);
+        appendLog_(log, email, name, STATUS_FAILED, message);
+      }
+      processed++;
+    }
+
+    return {
+      sent,
+      processed,
+      message: 'Đã gửi thành công ' + sent +
+        ' email trong lượt này. Đã xử lý ' + processed + ' liên hệ.'
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Chạy thủ công một lần để cấp quyền Spreadsheet và gửi mail.
+ */
+function authorizeApp() {
+  setupSheets_();
+  const remaining = MailApp.getRemainingDailyQuota();
+  Logger.log('Hạn mức gửi còn lại: ' + remaining);
+  return 'Ủy quyền thành công. Hạn mức gửi còn lại: ' + remaining;
+}

@@ -1,0 +1,597 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+
+  <style>
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: Arial, sans-serif;
+      background: #f4f6fb;
+      color: #202b45;
+    }
+
+    header {
+      background: #172554;
+      color: white;
+      padding: 24px 5%;
+    }
+
+    header h1 {
+      margin: 0 0 8px;
+      font-size: 25px;
+    }
+
+    header p {
+      margin: 0;
+      color: #cbd5e1;
+    }
+
+    main {
+      max-width: 1200px;
+      margin: 28px auto;
+      padding: 0 20px;
+    }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 16px;
+    }
+
+    .card, .panel {
+      background: white;
+      border-radius: 14px;
+      padding: 20px;
+      box-shadow: 0 3px 14px #1725540d;
+    }
+
+    .card small { color: #64748b; }
+
+    .number {
+      font-size: 32px;
+      font-weight: bold;
+      margin-top: 12px;
+    }
+
+    .panel { margin-top: 20px; }
+
+    h2 {
+      font-size: 18px;
+      margin: 0 0 18px;
+    }
+
+    label {
+      display: block;
+      font-weight: bold;
+      margin: 14px 0 7px;
+    }
+
+    input, textarea {
+      width: 100%;
+      padding: 12px;
+      border: 1px solid #dbe1ec;
+      border-radius: 8px;
+      font: inherit;
+    }
+
+    textarea {
+      min-height: 260px;
+      resize: vertical;
+      line-height: 1.5;
+    }
+
+    button {
+      border: 0;
+      border-radius: 8px;
+      padding: 11px 16px;
+      margin: 12px 8px 0 0;
+      cursor: pointer;
+      font-weight: bold;
+      background: #1d4ed8;
+      color: white;
+    }
+
+    button.secondary {
+      background: #e2e8f0;
+      color: #172554;
+    }
+
+    button.danger { background: #b91c1c; }
+
+    button:disabled {
+      opacity: .5;
+      cursor: not-allowed;
+    }
+
+    .hint {
+      color: #64748b;
+      font-size: 13px;
+      line-height: 1.6;
+    }
+
+    .status {
+      margin-top: 14px;
+      white-space: pre-wrap;
+      color: #1d4ed8;
+    }
+
+    .table-wrap { overflow-x: auto; }
+
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      min-width: 600px;
+    }
+
+    th, td {
+      padding: 11px;
+      text-align: left;
+      border-bottom: 1px solid #e5e7eb;
+      font-size: 13px;
+    }
+
+    th { color: #64748b; }
+
+    .progress {
+      height: 9px;
+      background: #e2e8f0;
+      border-radius: 20px;
+      overflow: hidden;
+    }
+
+    .progress div {
+      height: 100%;
+      background: #2563eb;
+      width: 0;
+      transition: width .3s;
+    }
+
+    .preview-frame {
+      width: 100%;
+      min-height: 420px;
+      border: 1px solid #dbe1ec;
+      border-radius: 8px;
+      background: white;
+      margin-top: 12px;
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    @media(max-width:600px) {
+      header { padding: 20px; }
+      main { padding: 0 12px; }
+    }
+  </style>
+</head>
+
+<body>
+
+<header>
+  <h1>IDEA HUNTING 2026</h1>
+  <p>Email Campaign Dashboard · Quản lý thư mời hợp tác</p>
+</header>
+
+<main>
+
+  <section class="stats">
+    <div class="card">
+      <small>Tổng liên hệ</small>
+      <div class="number" id="total">—</div>
+    </div>
+
+    <div class="card">
+      <small>Đã gửi thành công</small>
+      <div class="number" id="sent">—</div>
+    </div>
+
+    <div class="card">
+      <small>Chờ gửi</small>
+      <div class="number" id="pending">—</div>
+    </div>
+
+    <div class="card">
+      <small>Gửi thất bại</small>
+      <div class="number" id="failed">—</div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Tiến độ chiến dịch</h2>
+
+    <div class="progress">
+      <div id="progressBar"></div>
+    </div>
+
+    <p class="hint" id="progressText">Đang tải dữ liệu...</p>
+
+    <button class="secondary" onclick="loadDashboard()">
+      Làm mới dữ liệu
+    </button>
+  </section>
+
+  <section class="panel">
+    <h2>Soạn nội dung email</h2>
+
+    <label for="subject">Tiêu đề email</label>
+    <input
+      id="subject"
+      placeholder="Thư mời hợp tác IDEA HUNTING 2026"
+    >
+
+    <label for="body">Nội dung email</label>
+
+    <textarea
+      id="body"
+      placeholder="Nhập nội dung email tại đây..."
+    ></textarea>
+
+    <p class="hint">
+      Bạn có thể nhập văn bản thường hoặc HTML.
+      Hỗ trợ các thẻ: p, br, strong, b, span, a.
+      Dùng {{TEN_DON_VI}} để tự động thay tên đơn vị.
+    </p>
+
+    <label for="resourceItems">Nội dung bộ ấn phẩm (tùy chọn)</label>
+    <textarea id="resourceItems" rows="4" style="min-height:108px"
+      aria-describedby="resourceHint"
+      placeholder="Bài viết giới thiệu cuộc thi&#10;Hình ảnh truyền thông&#10;Hướng dẫn đăng bài"></textarea>
+    <p class="hint" id="resourceHint">
+      Mỗi dòng là một gạch đầu dòng phía trên nút “Xem tài liệu”.
+      Nếu chưa có liên kết trong nội dung, hệ thống sẽ dùng thư mục mặc định.
+      Để trống nếu không cần danh sách. Nhấn “Lưu nội dung” trước khi gửi.
+    </p>
+
+    <button onclick="saveSettings()">Lưu nội dung</button>
+
+    <button class="secondary" onclick="preview()">
+      Xem trước email
+    </button>
+
+    <div id="saveStatus" class="status"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Xem trước email</h2>
+    <p class="hint">
+      Đây là bản xem trước với tên đơn vị mẫu.
+      Kiểm tra màu chữ, đường link và khoảng cách đoạn trước khi gửi.
+    </p>
+
+    <iframe
+      id="previewFrame"
+      class="preview-frame"
+      sandbox
+      title="Xem trước email"
+    ></iframe>
+  </section>
+
+  <section class="panel">
+    <h2>Gửi thử email</h2>
+
+    <label for="testEmail">Email nhận thử</label>
+
+    <input
+      id="testEmail"
+      type="email"
+      placeholder="email@example.com"
+    >
+
+    <button class="secondary" onclick="sendTest()">
+      Gửi email thử
+    </button>
+  </section>
+
+  <section class="panel">
+    <h2>Chiến dịch gửi email</h2>
+
+    <p class="hint">
+      Mỗi lượt gửi tối đa 03 email.
+      Kiểm tra danh sách và nội dung trước khi gửi.
+    </p>
+
+    <button class="danger" onclick="sendCampaign()">
+      Gửi lượt tiếp theo
+    </button>
+
+    <div id="campaignStatus" class="status"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Danh sách liên hệ</h2>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>STT</th>
+            <th>Tên đơn vị</th>
+            <th>Email</th>
+            <th>Trạng thái</th>
+          </tr>
+        </thead>
+
+        <tbody id="contacts">
+          <tr>
+            <td colspan="4">Đang tải...</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Lịch sử gửi gần đây</h2>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Thời gian</th>
+            <th>Email</th>
+            <th>Đơn vị</th>
+            <th>Trạng thái</th>
+          </tr>
+        </thead>
+
+        <tbody id="logs">
+          <tr>
+            <td colspan="4">Đang tải...</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+</main>
+
+<script>
+
+// ==================================================
+// TIỆN ÍCH
+// ==================================================
+
+function escapeHTML(value) {
+  return String(value || '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  }[c]));
+}
+
+function showError(err, target) {
+  document.getElementById(target).textContent =
+    'Có lỗi: ' + (err.message || err);
+}
+
+// ==================================================
+// DASHBOARD
+// ==================================================
+
+function loadDashboard() {
+  google.script.run
+    .withSuccessHandler(data => {
+
+      ['total', 'sent', 'pending', 'failed'].forEach(key => {
+        document.getElementById(key).textContent = data[key];
+      });
+
+      const percent = data.total
+        ? Math.round(data.sent / data.total * 100)
+        : 0;
+
+      document.getElementById('progressBar').style.width =
+        percent + '%';
+
+      document.getElementById('progressText').textContent =
+        percent + '% hoàn thành · ' +
+        data.sent + '/' + data.total + ' email';
+
+      document.getElementById('contacts').innerHTML =
+        data.contacts.map((c, i) => `
+          <tr>
+            <td>${i + 1}</td>
+            <td>${escapeHTML(c.name)}</td>
+            <td>${escapeHTML(c.email)}</td>
+            <td>${escapeHTML(c.status || 'Chờ gửi')}</td>
+          </tr>
+        `).join('') ||
+        '<tr><td colspan="4">Chưa có liên hệ</td></tr>';
+
+      document.getElementById('logs').innerHTML =
+        data.logs.map(r => `
+          <tr>
+            ${r.slice(0, 4).map(v =>
+              `<td>${escapeHTML(v)}</td>`
+            ).join('')}
+          </tr>
+        `).join('') ||
+        '<tr><td colspan="4">Chưa có lịch sử</td></tr>';
+
+    })
+    .withFailureHandler(err => {
+      showError(err, 'progressText');
+    })
+    .getDashboardData();
+}
+
+// ==================================================
+// CẤU HÌNH
+// ==================================================
+
+function loadSettings() {
+  google.script.run
+    .withSuccessHandler(s => {
+      document.getElementById('subject').value =
+        s.subject || '';
+
+      document.getElementById('body').value =
+        s.body || '';
+      document.getElementById('resourceItems').value = s.resourceItems || '';
+    })
+    .withFailureHandler(err => {
+      alert(err.message || err);
+    })
+    .getEmailSettings();
+}
+
+function saveSettings() {
+  const subject = document.getElementById('subject').value;
+  const body = document.getElementById('body').value;
+
+  if (!subject.trim() || !body.trim()) {
+    return alert('Vui lòng nhập đầy đủ tiêu đề và nội dung email.');
+  }
+
+  const status = document.getElementById('saveStatus');
+  status.textContent = 'Đang lưu...';
+
+  google.script.run
+    .withSuccessHandler(result => {
+      status.textContent = result.message;
+      alert(result.message);
+    })
+    .withFailureHandler(err => {
+      showError(err, 'saveStatus');
+    })
+    .saveEmailSettings(subject, body, document.getElementById('resourceItems').value);
+}
+
+// ==================================================
+// XEM TRƯỚC
+// ==================================================
+
+function preview() {
+  const subject = document.getElementById('subject').value;
+  const body = document.getElementById('body').value;
+
+  if (!body.trim()) {
+    return alert('Bạn chưa nhập nội dung email.');
+  }
+
+  const frame = document.getElementById('previewFrame');
+
+  frame.srcdoc = '<p style="font-family:Arial;padding:20px;">Đang tạo bản xem trước...</p>';
+
+  google.script.run
+    .withSuccessHandler(result => {
+      const documentHtml = `
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <meta charset="UTF-8">
+          <style>
+            body {
+  margin: 20px;
+  font-family: "Times New Roman", Times, serif;
+  font-size: 12pt;
+  line-height: 1.5;
+  color: #000000;
+}
+            .subject {
+              font-weight: bold;
+              border-bottom: 1px solid #ddd;
+              padding-bottom: 12px;
+              margin-bottom: 3px;
+            }
+          </style>
+        </head>
+        <body>
+          <div class="subject">
+            Tiêu đề: ${escapeHTML(subject)}
+          </div>
+          ${result.html}
+        </body>
+        </html>
+      `;
+
+      frame.srcdoc = documentHtml;
+    })
+    .withFailureHandler(err => {
+      alert(err.message || err);
+    })
+    .previewEmail('Tên đơn vị mẫu', {
+      subject, body, resourceItems: document.getElementById('resourceItems').value
+    });
+}
+
+// ==================================================
+// GỬI THỬ
+// ==================================================
+
+function sendTest() {
+  const email = document.getElementById('testEmail').value.trim();
+
+  if (!email) {
+    return alert('Nhập email thử nghiệm trước nhé.');
+  }
+
+  if (!confirm('Gửi email thử tới ' + email + '?')) {
+    return;
+  }
+
+  google.script.run
+    .withSuccessHandler(result => {
+      alert(result.message);
+    })
+    .withFailureHandler(err => {
+      alert(err.message || err);
+    })
+    .sendTestEmail(email);
+}
+
+// ==================================================
+// GỬI HÀNG LOẠT
+// ==================================================
+
+function sendCampaign() {
+  if (!confirm(
+    'Xác nhận gửi tối đa 3 email tiếp theo? ' +
+    'Hãy chắc chắn nội dung đã được kiểm tra.'
+  )) {
+    return;
+  }
+
+  const btn = document.querySelector('.danger');
+  btn.disabled = true;
+
+  document.getElementById('campaignStatus').textContent =
+    'Đang xử lý...';
+
+  google.script.run
+    .withSuccessHandler(result => {
+      document.getElementById('campaignStatus').textContent =
+        result.message;
+
+      btn.disabled = false;
+      loadDashboard();
+    })
+    .withFailureHandler(err => {
+      showError(err, 'campaignStatus');
+      btn.disabled = false;
+    })
+    .sendBatch();
+}
+
+// ==================================================
+// KHỞI ĐỘNG
+// ==================================================
+
+loadDashboard();
+loadSettings();
+
+</script>
+
+</body>
+</html>
