@@ -97,7 +97,15 @@ function key_(v) {
 }
 
 function validEmail_(v) {
-  return /^[^\s@,;<>:"\\]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(v);
+  const [local, domain, extra] = v.split('@');
+  return v.length <= 254 && local.length <= 64 && extra === undefined &&
+    /^[a-z0-9!#$%&'*+/=?^_{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_{|}~-]+)*$/i.test(local) &&
+    validDomain_(domain || '');
+}
+
+function validDomain_(domain) {
+  return domain.length <= 253 && /\.[a-z]{2,}$/i.test(domain) &&
+    domain.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label));
 }
 
 function template_(name) {
@@ -168,18 +176,63 @@ function contacts_(tpl, fields) {
   const list = [], legacySent = new Set();
   rows.slice(header + 1).forEach((r, i) => {
     const email = r[emailCol].trim();
-    if (!email) return;
+    if (!r.some(value => value.trim())) return;
     const vars = { TEN_DON_VI: (r[nameCol] || '').trim() || 'Quý đơn vị', EMAIL: email };
     indices.forEach((j, n) => vars[columns[n + 2]] = r[j].trim());
     if (tpl.name === FIRST_TEMPLATE && key_(r[statusCol]) === 'DA_GUI_THANH_CONG') {
       legacySent.add(email.toLowerCase());
     }
-    list.push({ row: header + i + 2, vars, status: '' });
+    list.push({ row: header + i + 2, vars, missingName: !(r[nameCol] || '').trim(), status: '' });
   });
   list.forEach(c => {
     if (legacySent.has(c.vars.EMAIL.toLowerCase())) c.status = 'Đã gửi';
   });
-  return { list, columns, tab };
+  return { list, columns, tab, sourceUrl: source.getUrl() + '#gid=' + sheet.getSheetId() };
+}
+
+// Chỉ lưu kết quả kiểm tra. Khi gửi, dựng lại thư từ dữ liệu mới nhất.
+function validator_(list, fields, statuses) {
+  const rows = new Map();
+  for (const c of list) {
+    const email = c.vars.EMAIL.toLowerCase();
+    if (!rows.has(email)) rows.set(email, []);
+    rows.get(email).push(c.row);
+  }
+  const suggestions = new Map([
+    ['gmial.com','gmail.com'], ['gmai.com','gmail.com'], ['gmal.com','gmail.com'],
+    ['gmail.con','gmail.com'], ['hotmial.com','hotmail.com'], ['outlok.com','outlook.com'],
+    ['yaho.com','yahoo.com']
+  ]);
+  return c => {
+    const email = c.vars.EMAIL.toLowerCase();
+    const status = c.status || statuses.get(email);
+    c.status = status || 'Chờ gửi';
+    const errors = [], warnings = [];
+    let mail;
+    if (!email) errors.push('Thiếu email.');
+    else if (/[,;]/.test(email) || email.split('@').length > 2) errors.push('Chỉ nhập một địa chỉ mỗi ô.');
+    else if (!validEmail_(email)) errors.push('Địa chỉ email sai định dạng.');
+    else {
+      const suggestion = suggestions.get(email.split('@')[1]);
+      if (suggestion) warnings.push('Kiểm tra tên miền. Có phải ' + suggestion + '?');
+    }
+    try { mail = renderMail_(fields, c.vars); }
+    catch (err) { errors.push(err.message); }
+    if (c.missingName) warnings.push('Thiếu tên, dùng “Quý đơn vị”.');
+    if (status === 'Lỗi') warnings.push('Lần gửi trước bị lỗi. Xác minh thư chưa đi trước khi gửi lại.');
+    const excluded = status && status !== 'Lỗi';
+    const matches = rows.get(email);
+    const duplicate = email && matches.length > 1;
+    if (duplicate) {
+      const others = matches.slice(0, 6).filter(row => row !== c.row).slice(0, 5);
+      const more = matches.length > 6 ? ' và ' + (matches.length - 6) + ' dòng khác' : '';
+      warnings.push('Trùng email với dòng ' + others.join(', ') + more + '. Chỉ chọn một dòng.');
+    }
+    if (excluded) warnings.unshift('Đã xử lý hoặc chưa xác định kết quả. Kiểm tra lịch sử.');
+    c.validation = excluded ? 'excluded' : errors.length ? 'invalid' : duplicate ? 'duplicate' : warnings.length ? 'warning' : 'valid';
+    c.detail = errors.concat(warnings).join(' ');
+    return mail;
+  };
 }
 
 function history_(tpl) {
@@ -204,12 +257,9 @@ function loadAdmin(name) {
   let contacts = { list: [], columns: ['TEN_DON_VI', 'EMAIL'] }, warning = '';
   try { contacts = contacts_(tpl, fields); }
   catch (err) { warning = err.message; }
-  contacts.list.forEach(c => {
-    const email = c.vars.EMAIL;
-    c.status = c.status || statuses.get(email.toLowerCase()) || (validEmail_(email) ? 'Chờ gửi' : 'Sai email');
-  });
+  contacts.list.forEach(validator_(contacts.list, fields, statuses));
   return {
-    user, names, name: tpl.name, fields, labels, fixed, warning, limit: LIMIT,
+    user, names, name: tpl.name, fields, labels, fixed, warning, limit: LIMIT, quota: MailApp.getRemainingDailyQuota(), sourceUrl: contacts.sourceUrl || '',
     url: book.getUrl() + '#gid=' + sheet.getSheetId(),
     contacts: contacts.list, columns: contacts.columns, sourceTab: contacts.tab || '', logs: entries.slice(0, 100)
   };
@@ -266,7 +316,7 @@ function sendTest(draft, vars) {
 }
 
 // Kiểm tra lại nội dung, hàng và trạng thái trong khóa trước khi gửi.
-function sendSelected(name, saved, selected) {
+function sendSelected(name, saved, selected, reviewed) {
   const user = admin_();
   return locked_(() => {
     if (!Array.isArray(selected) || !selected.length || selected.length > LIMIT) throw new Error('Số người nhận không hợp lệ.');
@@ -274,17 +324,22 @@ function sendSelected(name, saved, selected) {
     checkVersion_(tpl, saved);
     const { list } = contacts_(tpl, tpl.fields);
     const { log, statuses } = history_(tpl);
+    const validate = validator_(list, tpl.fields, statuses);
     const seen = new Set();
     const jobs = selected.map(item => {
       const c = list.find(v => v.row === item.row);
       if (!c || Object.keys(c.vars).some(k => c.vars[k] !== item.vars[k])) throw new Error('Danh sách đã đổi. Hãy tải lại.');
       const email = c.vars.EMAIL.toLowerCase();
-      const status = c.status || statuses.get(email);
-      if (!validEmail_(email) || seen.has(email) || (status && status !== 'Lỗi')) {
-        throw new Error('Kiểm tra địa chỉ trùng, sai hoặc đã xử lý ở dòng ' + c.row + '.');
+      const mail = validate(c);
+      if (seen.has(email) || ['invalid','excluded'].includes(c.validation)) {
+        throw new Error('Địa chỉ trùng hoặc không thể gửi ở dòng ' + c.row + '. ' + c.detail);
       }
+      if (c.validation !== item.validation || c.detail !== item.detail) {
+        throw new Error('Kết quả kiểm tra đã đổi. Hãy tải lại.');
+      }
+      if (c.validation !== 'valid' && reviewed !== true) throw new Error('Hãy xác nhận cảnh báo trước khi gửi.');
       seen.add(email);
-      return { vars: c.vars, mail: renderMail_(tpl.fields, c.vars) };
+      return { vars: c.vars, mail };
     });
     if (MailApp.getRemainingDailyQuota() < jobs.length) throw new Error('Hạn mức gửi còn lại không đủ cho lượt này.');
     let sent = 0;
@@ -312,7 +367,8 @@ function renderMail_(f, vars) {
   const esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;')
     .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   function url(s) {
-    if (!/^https:\/\/[a-z0-9.-]+(?::\d+)?(?:[/?#][^\s<>"'\\]*)?$/i.test(s)) {
+    const match = s.match(/^https:\/\/([a-z0-9.-]+)(?::(\d+))?(?:[/?#][^\s<>"'\\]*)?$/i);
+    if (!match || !validDomain_(match[1]) || Number(match[2]) > 65535) {
       throw new Error('Liên kết phải dùng HTTPS và không có khoảng trắng.');
     }
     return esc(s);
@@ -453,5 +509,6 @@ function renderMail_(f, vars) {
     .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
     .replace(/\n[ \t]+/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (/\{\{|\}\}/.test(subject + '\n' + html)) throw new Error('Thư còn biến chưa thay thế.');
   return { html, subject, text };
 }

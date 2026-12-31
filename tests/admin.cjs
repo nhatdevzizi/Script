@@ -47,7 +47,7 @@ function mock() {
   const env = {
     Session:{ getActiveUser: () => ({getEmail: () => 'admin@example.org'}) },
     SpreadsheetApp:{openById: id => {
-      if (id === 'demo') return {getSheets: () => [external],getSheetByName: n => n === 'Khách mời' ? external : null};
+      if (id === 'demo') return {getUrl: () => 'https://docs.google.com/spreadsheets/d/demo/edit', getSheets: () => [external],getSheetByName: n => n === 'Khách mời' ? external : null};
       if (id === 'denied') throw new Error('denied');
       return book;
     },flush(){}},
@@ -103,10 +103,11 @@ assert.match(mail.text,/Xem tài liệu \(https:\/\/drive.google.com/);
 assert.doesNotMatch(mail.html,/\{\{/);
 assert.doesNotMatch(previewDraft({...fields,LINK_TAI_LIEU:''},contacts[0].vars).html,/Xem tài liệu/);
 const edited = {...fields,TIEU_DE:'Mời {{ten_don_vi}}',NOI_DUNG:'{{COT_MA_NHOM}} {{TEN_DON_VI}} <i> & **đậm** *nghiêng* [Xem](https://example.org)'};
-const unsafe = previewDraft(edited,{TEN_DON_VI:'<img src=x> $& {{EMAIL}}',COT_MA_NHOM:'01'});
-assert.equal(unsafe.subject,'Mời <img src=x> $& {{EMAIL}}');
+const unsafe = previewDraft(edited,{TEN_DON_VI:'<img src=x> $&',COT_MA_NHOM:'01'});
+assert.equal(unsafe.subject,'Mời <img src=x> $&');
 assert.match(unsafe.html,/&lt;img src=x&gt;/);
 assert.doesNotMatch(unsafe.html,/<img src=x>/);
+assert.throws(() => previewDraft(edited,{TEN_DON_VI:'{{EMAIL}}',COT_MA_NHOM:'01'}),/chưa thay/);
 assert.throws(() => previewDraft({...fields,NOI_DUNG:'{{SAI}}'},{}),/Không tìm/);
 assert.throws(() => previewDraft({...fields,LOGO:'javascript:void(0)'},{}),/HTTPS/);
 assert.throws(() => saveTemplate(name,fields,{...fields,TIEU_DE:'=1+1'}),/dấu/);
@@ -150,6 +151,37 @@ assert.throws(() => saveTemplate('Mau_2',changed,{...changed,SHEET_LIEN_HE:'Sai 
 assert.equal(saveTemplate('Mau_2',changed,old).contacts.length,4);
 book.getSheetByName('Tong_hop_Email').rows[4][3]='ĐÃ GỬI THÀNH CÔNG';
 assert.throws(() => sendSelected(name,edited,[contacts[3]]),/trùng/);
+const source = book.getSheetByName('Tong_hop_Email').rows;
+const initial = loadAdmin('Mau_2');
+source.push(['Other',' CLB@EXAMPLE.ORG ','11'],['Empty','','12'],['','',''],
+  ['Bad','a@-bad.org','13'],['','test@gmial.com','14'],['Missing','missing@example.org',''],
+  ['List','a@example.org; b@example.org','15'],['Stale','stale@example.org','16']);
+book.getSheetByName('Admin_Log').appendRow(['',String(next.getSheetId()),'stale@example.org','','Đang gửi']);
+const report = loadAdmin('Mau_2');
+const checked = report.contacts;
+assert.equal(report.quota,50);
+assert.equal(external.sourceUrl, 'https://docs.google.com/spreadsheets/d/demo/edit#gid=0');
+assert.deepEqual(checked.map(c => c.validation), ['duplicate','valid','valid','valid','duplicate',
+  'invalid','invalid','warning','invalid','invalid','excluded']);
+assert.match(checked[0].detail,/dòng 6/);
+assert.match(checked[7].detail,/gmail.com.*Quý đơn vị/);
+assert.match(checked[8].detail,/COT_MA_NHOM/);
+assert.match(checked[9].detail,/một địa chỉ/);
+assert.equal(loadAdmin().contacts[2].validation,'warning');
+assert.equal(loadAdmin().contacts[3].validation,'excluded');
+assert.throws(() => sendSelected('Mau_2',old,[initial.contacts[0]],true),/đã đổi/);
+assert.throws(() => sendSelected('Mau_2',old,[checked[0],checked[4]],true),/trùng/);
+for (const c of checked.filter(c => ['invalid','excluded'].includes(c.validation))) {
+  assert.throws(() => sendSelected('Mau_2',old,[checked[1],{...c,validation:'valid',detail:''}],true),/không thể gửi/);
+}
+for (const c of [checked[0],checked[7]]) assert.throws(() => sendSelected('Mau_2',old,[c]),/cảnh báo/);
+env.MailApp.getRemainingDailyQuota = () => 1;
+assert.throws(() => sendSelected('Mau_2',old,[checked[1],checked[2]]),/Hạn mức/);
+assert.equal(loadAdmin('Mau_2').logs.length,1);
+env.MailApp.sendEmail = mail => sent.push(mail);
+sendSelected('Mau_2',old,[checked[4]],true);
+assert.equal(loadAdmin('Mau_2').contacts[0].validation,'excluded');
+assert.throws(() => previewDraft({...fields,LINK_TAI_LIEU:'https://bad..org'},{}),/HTTPS/);
 properties.clear();
 for (const fn of [loadAdmin,previewDraft,saveTemplate,sendTest,sendSelected]) assert.throws(() => fn(),/quyền/);
 console.log('Admin tests passed');
@@ -163,6 +195,13 @@ if (process.argv.includes('--demo')) {
     const {Session,SpreadsheetApp,PropertiesService,LockService,MailApp,Logger} = env;
     ${code.replace(/const BOOK_ID = '[^']+';/, "const BOOK_ID = '';")}
     setupAdmin_();
+    book.getSheetByName('Tong_hop_Email').rows.push(
+      ['', 'guest@gmial.com', '05', ''],
+      ['CLB Âm nhạc','music@','06',''],
+      ['Đội Sáng tạo','team@example.org','07',''],
+      ['Đội Sáng tạo (cũ)','TEAM@example.org','08',''],
+      ['CLB Mỹ thuật','art@example.org','09','ĐÃ GỬI THÀNH CÔNG']
+    );
     const first = book.getSheetByName(FIRST_TEMPLATE);
     const copy = book.insertSheet('Mau_Su_kien_moi');
     copy.rows.push(...structuredClone(first.rows));

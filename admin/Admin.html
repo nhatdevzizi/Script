@@ -144,6 +144,25 @@ dialog h2{font-size:18px}
  #editor{height:680px}.form{padding:16px 12px}.panel-head{padding:0 12px}
  #NOI_DUNG{padding:12px}#notice{width:90%}
 }
+#validation{padding:14px 20px 0}
+#validation .bar{flex-wrap:wrap;gap:8px}
+#validation button{font-size:13px;height:34px;padding:0 10px}
+#summary{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-top:10px}
+#summary button{height:auto;padding:8px;flex-wrap:wrap;gap:4px 10px}
+#summary strong{font-size:18px}
+#summary [aria-pressed=true]{border-color:var(--blue);box-shadow:inset 0 0 0 1px var(--blue)}
+.valid{color:#12664d;background:#edf9f3}
+.warning{color:#854500;background:#fff6df}
+.invalid{color:#a32234;background:#fff0ef}
+.duplicate{color:#683aa5;background:#f5efff}
+.excluded{color:#516079;background:#f1f4f8}
+#rows small{display:block;white-space:normal;overflow-wrap:anywhere;width:240px;margin-top:4px}
+#rows a{height:30px;padding:0 8px;color:var(--blue)}
+#tableView{overflow:auto}
+.scroller{min-height:165px}
+#dialogBody label{display:flex;align-items:center;gap:8px;margin-top:16px}
+@media(max-width:880px){#summary{grid-template-columns:repeat(3,1fr)}#validation{padding:12px}}
+@media(max-width:480px){#summary{grid-template-columns:repeat(2,1fr)}}
 </style>
 </head>
 <body>
@@ -241,6 +260,14 @@ dialog h2{font-size:18px}
    </div>
    <p class="hint" id="sourceHint" role="status"></p>
   </div>
+  <section id="validation" aria-label="Kiểm tra trước khi gửi">
+   <div class="bar">
+    <span class="hint grow" id="quota" role="status"></span>
+    <button id="recheck">Kiểm tra lại</button>
+    <button id="exportReport">Xuất báo cáo CSV</button>
+   </div>
+   <div id="summary" role="group" aria-label="Lọc kết quả kiểm tra"></div>
+  </section>
   <div class="bar tablebar"><h2 id="caption"></h2>
    <input type="search" id="filter" placeholder="Tìm theo tên, email, trạng thái…" aria-label="Tìm kiếm">
    <button class="primary" id="send" data-icon="send">Gửi đã chọn</button>
@@ -339,6 +366,7 @@ function confirmAction(title, text, label, action) {
   $('question').textContent = title;
   $('dialogBody').textContent = text;
   $('confirmBar').hidden = false;
+  $('ok').disabled = false;
   $('ok').textContent = label;
   $('ok').onclick = () => { $('dialog').close(); action(); };
   $('dialog').showModal();
@@ -472,7 +500,9 @@ function sourceState() {
     ? 'Chọn Lưu mẫu để kiểm tra nguồn và nạp danh sách mới. Bảng bên dưới vẫn hiển thị dữ liệu cũ.'
     : (data.sourceTab ? 'Đang đọc trang “' + data.sourceTab + '”. ' : '') +
       'Tên trang được ưu tiên. Để trống tên nếu liên kết có gid.';
-  $('send').disabled = pending || !selected.size;
+  $('quota').textContent = (dirty() ? 'Kết quả theo mẫu đã lưu. ' : '') + 'Hạn mức còn lại khi tải: ' + data.quota + ' địa chỉ';
+  $('exportReport').disabled = pending || !data.contacts.length;
+  $('send').disabled = dirty() || !selected.size || selected.size > data.quota;
 }
 for (const key of sourceKeys) $(key).oninput = () => {
   if (key === 'LINK_SHEET' && !$('SHEET_LIEN_HE').disabled) {
@@ -487,6 +517,7 @@ for (const key of sourceKeys) $(key).oninput = () => {
 };
 function applyData(result) {
   const previous = data?.name === result.name ? $('person').value : '';
+  validationFilter = "all";
   data = result;
   draft = {...data.fields};
   selected.clear();
@@ -535,7 +566,11 @@ $('save').onclick = () => data && run(async () => {
 $('test').onclick = () => {
   if (!data) return;
   confirmAction('Gửi thư thử?', 'Dùng bản đang soạn với dữ liệu của ' + person().TEN_DON_VI + '.\nChỉ gửi tới ' + data.user + '.', 'Gửi thử',
-    () => run(async () => toast(await rpc('sendTest',draft,person()))));
+    () => run(async () => {
+      toast(await rpc('sendTest',draft,person()));
+      data.quota = Math.max(0,data.quota - 1);
+      sourceState();
+    }));
 };
 $('person').onchange = schedulePreview;
 $('nav').querySelectorAll('button').forEach(b => b.onclick = () => showView(b.dataset.view));
@@ -626,19 +661,58 @@ document.addEventListener('keydown', e => {
 window.addEventListener('beforeunload', e => {
   if (dirty()) { e.preventDefault(); e.returnValue = ''; }
 });
+const outcomes = {all:'Tổng cộng',valid:'Hợp lệ',warning:'Cảnh báo',invalid:'Lỗi',duplicate:'Trùng lặp',excluded:'Loại trừ'};
+let validationFilter = 'all';
+for (const [key,label] of Object.entries(outcomes)) {
+  const button = element('button',label,$('summary'));
+  button.className = key;
+  button.dataset.outcome = key;
+  element('strong','',button);
+  button.onclick = () => {
+    validationFilter = key;
+    renderTable();
+  };
+}
+$('recheck').onclick = () => load(data.name);
+$('exportReport').onclick = () => {
+  const rows = [['Dòng','Đơn vị','Email','Kiểm tra','Chi tiết','Trạng thái gửi','Google Sheets']];
+  for (const c of data.contacts) {
+    rows.push([c.row,c.vars.TEN_DON_VI,c.vars.EMAIL,outcomes[c.validation],c.detail,c.status,
+      window.demoApi ? '' : data.sourceUrl + '&range=A' + c.row]);
+  }
+  const quote = value => {
+    const text = String(value);
+    const safe = /^\s*[=+@-]/.test(text) ? "'" + text : text;
+    return '"' + safe.replaceAll('"','""') + '"';
+  };
+  const csv = rows.map(row => row.map(quote).join(',')).join('\r\n');
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8'}));
+  link.download = 'kiem-tra-' + data.name + '.csv';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href),10000);
+};
 function sendState() {
   $('send').textContent = 'Gửi đã chọn (' + selected.size + '/' + data.limit + ')';
   sourceState();
 }
 function renderTable() {
   const history = view === 'history';
-  $('source').hidden = history;
+  $('source').hidden = $('validation').hidden = history;
+  if (!history) {
+    for (const button of $('summary').children) {
+      const key = button.dataset.outcome;
+      button.setAttribute('aria-pressed',key === validationFilter);
+      button.querySelector('strong').textContent = key === 'all' ? data.contacts.length :
+        data.contacts.filter(c => c.validation === key).length;
+    }
+  }
   const query = $('filter').value.toLowerCase().trim();
   $('send').hidden = history;
   sendState();
   $('caption').textContent = history ? 'Lịch sử gửi gần nhất' : 'Người nhận (' + data.contacts.length + ')';
   const titles = history ? ['Thời gian','Đơn vị','Email','Trạng thái','Ghi chú','Admin','Tiêu đề']
-    : ['Chọn','Đơn vị','Email','Trạng thái',''];
+    : ['Chọn','Đơn vị','Email','Trạng thái gửi','Kiểm tra','Dòng',''];
   $('head').replaceChildren();
   const tr = element('tr','',$('head'));
   titles.forEach(t => element('th',t,tr));
@@ -646,8 +720,9 @@ function renderTable() {
   body.replaceChildren();
   const items = history ? data.logs : data.contacts;
   items.forEach((item,index) => {
+    if (!history && validationFilter !== 'all' && item.validation !== validationFilter) return;
     const values = history ? [item[0],item[3],item[2],item[4],item[5],item[6],item[7]]
-      : ['',item.vars.TEN_DON_VI,item.vars.EMAIL,item.status,''];
+      : ['',item.vars.TEN_DON_VI,item.vars.EMAIL,item.status,outcomes[item.validation] + ' ' + item.detail,item.row,''];
     if (!values.join(' ').toLowerCase().includes(query)) return;
     const row = element('tr','',body);
     const cells = values.map(value => element('td',value,row));
@@ -655,12 +730,27 @@ function renderTable() {
     const status = values[3];
     element('span',status,cells[3]).className = 'badge ' + (status === 'Đã gửi' ? 'sent' : ['Lỗi','Sai email'].includes(status) ? 'err' : '');
     if (history) return;
+    cells[4].replaceChildren();
+    element('span',outcomes[item.validation],cells[4]).className = 'badge ' + item.validation;
+    if (item.detail) element('small',item.detail,cells[4]);
+    if (!window.demoApi) {
+      cells[5].replaceChildren();
+      const link = element('a',item.row,cells[5]);
+      link.href = data.sourceUrl + '&range=A' + item.row;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.title = 'Mở dòng ' + item.row + ' trong Google Sheets';
+    }
     const box = element('input','',cells[0]);
     box.type = 'checkbox';
     box.setAttribute('aria-label',item.vars.EMAIL);
-    box.disabled = !['Chờ gửi','Lỗi'].includes(item.status);
+    box.disabled = ['invalid','excluded'].includes(item.validation);
     box.checked = selected.has(item);
     box.onchange = () => {
+      if (box.checked && [...selected].some(c => c.vars.EMAIL.toLowerCase() === item.vars.EMAIL.toLowerCase())) {
+        box.checked = false;
+        return toast('Chỉ chọn một dòng cho mỗi địa chỉ email.',true);
+      }
       if (box.checked && selected.size >= data.limit) {
         box.checked = false;
         return toast('Chỉ chọn tối đa ' + data.limit + ' người mỗi lượt.',true);
@@ -669,27 +759,41 @@ function renderTable() {
       else selected.delete(item);
       sendState();
     };
-    element('button','Xem thư',cells[4]).onclick = () => {
+    element('button','Xem thư',cells[6]).onclick = () => {
       $('person').selectedIndex = index;
       showView('editor');
       schedulePreview();
       $('preview').scrollIntoView({block:'nearest'});
     };
   });
-  if (!body.children.length) element('td', query ? 'Không tìm thấy kết quả.' : history ? 'Chưa có lượt gửi.' : 'Chưa có người nhận.',element('tr','',body)).colSpan = titles.length;
+  if (!body.children.length) element('td', query || (!history && validationFilter !== 'all') ? 'Không tìm thấy kết quả.' : history ? 'Chưa có lượt gửi.' : 'Chưa có người nhận.',element('tr','',body)).colSpan = titles.length;
 }
 $('filter').oninput = renderTable;
 $('send').onclick = () => {
   if (dirty()) return toast('Hãy lưu mẫu trước khi gửi cho người nhận.',true);
   const items = [...selected];
-  const list = items.map(c => c.vars.TEN_DON_VI + ' · ' + c.vars.EMAIL).join('\n');
-  confirmAction('Xác nhận gửi ' + items.length + ' email?', data.name + '\n' + data.fields.TIEU_DE + '\n\n' + list, 'Gửi ngay', () => run(async () => {
-    const message = await rpc('sendSelected',data.name,data.fields,items);
+  const warnings = items.filter(c => c.detail);
+  const list = items.map(c => 'Dòng ' + c.row + ' · ' + c.vars.TEN_DON_VI + ' · ' + c.vars.EMAIL +
+    (c.detail ? '\n⚠ ' + c.detail : '')).join('\n\n');
+  const summary = 'Hợp lệ: ' + (items.length - warnings.length) + ' · Cần kiểm tra: ' + warnings.length +
+    ' · Lỗi: 0\nHạn mức còn lại khi tải: ' + data.quota;
+  let review;
+  confirmAction('Xác nhận gửi ' + items.length + ' email?', data.name + '\n' + data.fields.TIEU_DE +
+    '\n\n' + summary + '\n\n' + list, 'Gửi ngay', () => run(async () => {
+    const message = await rpc('sendSelected',data.name,data.fields,items,!!review?.checked);
     selected.clear();
     sendState();
     toast(message);
     applyData(await rpc('loadAdmin',data.name));
   }));
+  if (warnings.length) {
+    const label = element('label','',$('dialogBody'));
+    review = element('input','',label);
+    review.type = 'checkbox';
+    label.append('Tôi đã kiểm tra các cảnh báo');
+    $('ok').disabled = true;
+    review.onchange = () => $('ok').disabled = !review.checked;
+  }
 };
 load();
 </script>
